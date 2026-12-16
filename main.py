@@ -1,16 +1,16 @@
 import traceback
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
+from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 from agent import support_graph
 
 app = FastAPI(title="Customer Support Agent API")
-from fastapi.responses import RedirectResponse
 
 @app.get("/", include_in_schema=False)
 async def root():
     return RedirectResponse(url="/docs")
-
 
 class ChatRequest(BaseModel):
     thread_id: str
@@ -24,7 +24,13 @@ class ResumeRequest(BaseModel):
 async def chat_endpoint(req: ChatRequest):
     config = {"configurable": {"thread_id": req.thread_id}}
     try:
-        result = await support_graph.ainvoke({"question": req.question}, config)
+        result = await support_graph.ainvoke(
+            {
+                "question": req.question,
+                "messages": [HumanMessage(content=req.question)]
+            },
+            config
+        )
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"{type(e).__name__}: {str(e)}")
@@ -43,3 +49,30 @@ async def chat_endpoint(req: ChatRequest):
         "category": result.get("category"),
         "response": result.get("response")
     }
+
+@app.post("/resume")
+async def resume_endpoint(req: ResumeRequest):
+    config = {"configurable": {"thread_id": req.thread_id}}
+    state = await support_graph.aget_state(config)
+    if not state.values:
+        raise HTTPException(status_code=404, detail="Thread ID not found or already closed.")
+        
+    result = await support_graph.ainvoke(Command(resume=req.decision), config)
+    return {
+        "status": "completed",
+        "thread_id": req.thread_id,
+        "response": result.get("response")
+    }
+
+@app.get("/history/{thread_id}")
+async def get_history(thread_id: str):
+    config = {"configurable": {"thread_id": thread_id}}
+    state = await support_graph.aget_state(config)
+    if not state.values:
+        raise HTTPException(status_code=404, detail="No conversation found for this thread_id.")
+    
+    history = [
+        {"role": msg.type, "content": msg.content}
+        for msg in state.values.get("messages", [])
+    ]
+    return {"thread_id": thread_id, "messages": history}
